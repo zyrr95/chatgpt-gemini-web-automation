@@ -37,10 +37,10 @@ This is the curated cheatsheet. The authoritative source is always `oracle --hel
 
 ## Followup / lineage
 
-| Flag                            | Purpose                                       |
-| ------------------------------- | --------------------------------------------- |
-| `--followup <id\|slug\|resp_…>` | Continue an OpenAI/Azure Responses API run.   |
-| `--followup-model <model>`      | Pick lineage when the parent used `--models`. |
+| Flag                            | Purpose                                                                 |
+| ------------------------------- | ----------------------------------------------------------------------- |
+| `--followup <id\|slug\|resp_…>` | Continue a saved ChatGPT browser or OpenAI/Azure Responses API session. |
+| `--followup-model <model>`      | Pick API lineage when the parent used `--models`.                       |
 
 ## Run control
 
@@ -99,7 +99,7 @@ See [OpenAI / Azure / OpenRouter](openai-endpoints.md) and [OpenRouter](openrout
 | `--browser-keep-browser`                                                       | Keep the browser open after the run.                         |
 | `--browser-headless`, `--browser-hide-window`                                  | Visibility controls.                                         |
 | `--browser-attachments <auto\|never\|always>`                                  | Attach files inline vs upload.                               |
-| `--browser-bundle-files`, `--browser-bundle-format <text\|zip>`                | Bundle browser uploads as text or ZIP.                       |
+| `--browser-bundle-files`, `--browser-bundle-format <auto\|text\|zip>`          | Bundle browser uploads as text or byte-preserving ZIP.       |
 | `--browser-chrome-path`, `--browser-cookie-path`                               | Override Chrome / cookie store discovery (Linux / Windows).  |
 
 See [Browser Mode](browser-mode.md) for usage.
@@ -142,6 +142,7 @@ See [Browser Mode](browser-mode.md) for usage.
 | `ORACLE_BROWSER_COOKIES_JSON`       | Inline ChatGPT cookies (JSON / base64).                 |
 | `ORACLE_BROWSER_COOKIES_FILE`       | Path to cookies JSON.                                   |
 | `ORACLE_BROWSER_ATTACHMENT_TIMEOUT` | Attachment upload/readiness timeout for browser mode.   |
+| `ORACLE_CHATGPT_ACCOUNT_EMAIL`      | Exact saved account for the Welcome back picker.        |
 
 ## See also
 

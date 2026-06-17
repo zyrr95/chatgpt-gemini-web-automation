@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { BrowserSessionConfig } from "../sessionStore.js";
 import type { ModelName, ThinkingTimeLevel } from "../oracle/types.js";
+import { normalizeThinkingTimeLevel } from "../oracle/thinkingTime.js";
 import { CHATGPT_URL, DEFAULT_MODEL_STRATEGY, DEFAULT_MODEL_TARGET } from "../browser/constants.js";
 import { normalizeChatgptUrl } from "../browser/utils.js";
 import { parseDuration } from "../duration.js";
@@ -38,7 +39,10 @@ const BROWSER_MODEL_LABELS: [ModelName, string][] = [
   ["gpt-5.4", "Thinking"],
   ["gpt-5.2", "GPT-5.5"], // Selects "GPT-5.5" (the base model) in ChatGPT UI
   ["gpt-5.1", "GPT-5.5"], // Legacy alias → GPT-5.5
-  ["gemini-3-pro", "Gemini 3 Pro"],
+  ["gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite"],
+  ["gemini-3.5-flash", "Gemini 3.5 Flash"],
+  ["gemini-3.1-pro", "Gemini 3.1 Pro"],
+  ["gemini-3-pro", "Gemini 3.1 Pro"],
   ["gemini-3-pro-deep-think", "gemini-3-deep-think"],
 ];
 
@@ -223,7 +227,7 @@ export async function buildBrowserConfig(
     allowCookieErrors: options.browserAllowCookieErrors ?? true,
     remoteChrome,
     browserTabRef: options.browserTab ?? undefined,
-    thinkingTime: options.browserThinkingTime,
+    thinkingTime: normalizeThinkingTimeLevel(options.browserThinkingTime) ?? undefined,
     researchMode: options.browserResearch === "deep" ? "deep" : "off",
     archiveConversations: options.browserArchive,
   };

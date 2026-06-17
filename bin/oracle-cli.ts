@@ -33,6 +33,7 @@ import {
   parseFloatOption,
   parseIntOption,
   parseSearchOption,
+  parseThinkingTimeOption,
   usesDefaultStatusFilters,
   resolvePreviewMode,
   normalizeModelOption,
@@ -80,6 +81,7 @@ import {
   createPerfTrace,
   isTraceValueFlag,
 } from "../src/cli/perfTrace.js";
+import { resolveBrowserFollowupReference } from "../src/cli/followup.js";
 
 interface CliOptions extends OptionValues {
   prompt?: string;
@@ -149,7 +151,7 @@ interface CliOptions extends OptionValues {
   browserAttachments?: string;
   browserInlineFiles?: boolean;
   browserBundleFiles?: boolean;
-  browserBundleFormat?: "text" | "zip";
+  browserBundleFormat?: "auto" | "text" | "zip";
   remoteChrome?: string;
   browserPort?: number;
   browserDebugPort?: number;
@@ -196,6 +198,7 @@ type ResolvedCliOptions = Omit<CliOptions, "model"> & {
   previousResponseId?: string;
   followupSessionId?: string;
   followupModel?: string;
+  browserResumeConversationUrl?: string;
 };
 
 interface RestartCommandOptions {
@@ -378,11 +381,11 @@ program
   .addOption(new Option("--message <text>", "Alias for --prompt.").hideHelp())
   .option(
     "--followup <sessionId|responseId>",
-    "Continue an OpenAI/Azure Responses API run from a stored response id (resp_...) or from a stored oracle session id.",
+    "Continue a stored ChatGPT browser conversation or an OpenAI/Azure Responses API run.",
   )
   .option(
     "--followup-model <model>",
-    "When following up a multi-model session, choose which model response to continue from.",
+    "For multi-model API sessions, choose which model response to continue from.",
   )
   .option(
     "-f, --file <paths...>",
@@ -429,7 +432,7 @@ program
   .option("-s, --slug <words>", "Custom session slug (3-5 words).")
   .option(
     "-m, --model <model>",
-    'Model to target (gpt-5.5-pro default). Also gpt-5.5, gpt-5.4-pro, gpt-5.4, gpt-5.1-pro, gpt-5-pro, gpt-5.1, gpt-5.1-codex API-only, gpt-5.2, gpt-5.2-instant, gpt-5.2-pro, gemini-3.1-pro API-only, gemini-3-pro, claude-4.6-sonnet, claude-4.1-opus, or ChatGPT labels like "5.5 Pro" / "5.2 Thinking" for browser runs).',
+    'Model to target (gpt-5.5-pro default). Also gpt-5.5, gpt-5.4-pro, gpt-5.4, gpt-5.1-pro, gpt-5-pro, gpt-5.1, gpt-5.1-codex API-only, gpt-5.2, gpt-5.2-instant, gpt-5.2-pro, gemini-3.1-flash-lite, gemini-3.5-flash, gemini-3.1-pro, legacy gemini-3-pro, claude-4.6-sonnet, claude-4.1-opus, or ChatGPT labels like "5.5 Pro" / "5.2 Thinking" for browser runs).',
     normalizeModelOption,
   )
   .addOption(
@@ -770,9 +773,9 @@ program
   .addOption(
     new Option(
       "--browser-thinking-time <level>",
-      "Thinking time intensity for Thinking/Pro models: light, standard, extended, heavy.",
+      "Thinking time intensity for Thinking/Pro models: light, standard, extended, heavy, or ChatGPT UI aliases.",
     )
-      .choices(["light", "standard", "extended", "heavy"])
+      .argParser(parseThinkingTimeOption)
       .hideHelp(),
   )
   .addOption(
@@ -804,7 +807,7 @@ program
   .addOption(
     new Option(
       "--browser-attachments <mode>",
-      "How to deliver --file inputs in browser mode: auto (default) pastes inline up to ~60k chars then uploads; never always paste inline; always always upload.",
+      "How to deliver --file inputs in browser mode: auto (default) pastes text inline up to ~60k chars then uploads; never requires inline-compatible text files; always uploads.",
     )
       .choices(["auto", "never", "always"])
       .default("auto"),
@@ -843,10 +846,10 @@ program
   .addOption(
     new Option(
       "--browser-bundle-format <format>",
-      "Bundle format for browser uploads when files are bundled: text (default) or zip.",
+      "Bundle format for browser uploads when files are bundled: auto (default), text, or zip.",
     )
-      .choices(["text", "zip"])
-      .default("text"),
+      .choices(["auto", "text", "zip"])
+      .default("auto"),
   )
   .addOption(
     new Option(
@@ -1316,6 +1319,8 @@ function buildRunOptions(
     model: options.model,
     models: overrides.models ?? options.models,
     previousResponseId: overrides.previousResponseId ?? options.previousResponseId,
+    browserResumeConversationUrl:
+      overrides.browserResumeConversationUrl ?? options.browserResumeConversationUrl,
     effectiveModelId: overrides.effectiveModelId ?? options.effectiveModelId ?? options.model,
     file: overrides.file ?? options.file ?? [],
     maxFileSizeBytes: overrides.maxFileSizeBytes ?? options.maxFileSizeBytes,
@@ -1347,7 +1352,7 @@ function buildRunOptions(
       "auto",
     browserInlineFiles: overrides.browserInlineFiles ?? options.browserInlineFiles ?? false,
     browserBundleFiles: overrides.browserBundleFiles ?? options.browserBundleFiles ?? false,
-    browserBundleFormat: overrides.browserBundleFormat ?? options.browserBundleFormat ?? "text",
+    browserBundleFormat: overrides.browserBundleFormat ?? options.browserBundleFormat ?? "auto",
     generateImage: overrides.generateImage ?? options.generateImage,
     outputPath: overrides.outputPath ?? options.output,
     browserFollowUps: overrides.browserFollowUps ?? options.browserFollowUp ?? [],
@@ -1619,6 +1624,7 @@ function buildRunOptionsFromMetadata(metadata: SessionMetadata): RunOracleOption
     model: (stored.model as ModelName) ?? DEFAULT_MODEL,
     models: stored.models as ModelName[] | undefined,
     previousResponseId: stored.previousResponseId,
+    browserResumeConversationUrl: stored.browserResumeConversationUrl,
     effectiveModelId: stored.effectiveModelId ?? stored.model,
     file: stored.file ?? [],
     maxFileSizeBytes: stored.maxFileSizeBytes,
@@ -1939,23 +1945,6 @@ async function runRootCommand(options: CliOptions): Promise<void> {
   }
   const resolvedModel: ModelName =
     normalizedMultiModels[0] ?? (isGemini ? resolveApiModel(cliModelArg) : resolvedModelCandidate);
-  const includesGeminiApiOnly = (
-    normalizedMultiModels.length > 0 ? normalizedMultiModels : [resolvedModel]
-  ).some((model) => model === "gemini-3.1-pro");
-  if (browserExplicitlyRequested && includesGeminiApiOnly) {
-    throw new Error(
-      "gemini-3.1-pro is API-only today. Use --engine api or switch to gemini-3-pro for Gemini web.",
-    );
-  }
-  if (engine === "browser" && includesGeminiApiOnly) {
-    console.log(chalk.dim("gemini-3.1-pro is API-only today; switching to API."));
-    engine = "api";
-  }
-  const browserFollowUpCount =
-    options.browserFollowUp?.filter((entry) => entry.trim().length > 0).length ?? 0;
-  if (engine !== "browser" && browserFollowUpCount > 0) {
-    throw new Error("--browser-follow-up requires --engine browser.");
-  }
   const effectiveModelId = resolvedModel.startsWith("gemini")
     ? resolveGeminiModelId(resolvedModel)
     : isKnownModel(resolvedModel)
@@ -1975,19 +1964,6 @@ async function runRootCommand(options: CliOptions): Promise<void> {
   resolvedOptions.effectiveModelId = effectiveModelId;
   resolvedOptions.provider = providerMode;
   resolvedOptions.writeOutputPath = resolveOutputPath(options.writeOutput, process.cwd());
-
-  // Decide whether to block until completion:
-  // - explicit --wait / --no-wait wins
-  // - otherwise block for fast models (gpt-5.1, browser) and detach by default for pro API runs
-  let waitPreference = resolveWaitFlag({
-    waitFlag: options.wait,
-    model: resolvedModel,
-    engine,
-  });
-  if (remoteHost && waitPreference === false) {
-    console.log(chalk.dim("Remote browser runs require --wait; ignoring --no-wait."));
-    waitPreference = true;
-  }
 
   if (options.status) {
     const { attachSession, showStatus } = await import("../src/cli/sessionDisplay.js");
@@ -2075,16 +2051,55 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     options.browserAttachmentTimeout = attachmentTimeoutEnv;
   }
 
+  let browserFollowup: Awaited<ReturnType<typeof resolveBrowserFollowupReference>> = null;
+  if (options.followup) {
+    if (normalizedMultiModels.length > 0) {
+      throw new Error("--followup cannot be combined with --models.");
+    }
+    browserFollowup = await resolveBrowserFollowupReference(options.followup, sessionStore);
+    if (browserFollowup) {
+      engine = "browser";
+      resolvedOptions.model = browserFollowup.model;
+      resolvedOptions.effectiveModelId = browserFollowup.model;
+      resolvedOptions.followupSessionId = browserFollowup.sessionId;
+      resolvedOptions.browserResumeConversationUrl = browserFollowup.resumeConversationUrl;
+    } else {
+      assertFollowupSupported({
+        engine,
+        model: resolvedModel,
+        baseUrl: resolvedBaseUrl,
+        azureEndpoint: resolvedOptions.azure?.endpoint,
+      });
+      const followup = await resolveFollowupReference(options.followup, options.followupModel);
+      resolvedOptions.previousResponseId = followup.responseId;
+      resolvedOptions.followupSessionId = followup.sessionId;
+      resolvedOptions.followupModel = options.followupModel;
+    }
+  }
+  const activeModel = resolvedOptions.model;
+
+  const browserFollowUpCount =
+    options.browserFollowUp?.filter((entry) => entry.trim().length > 0).length ?? 0;
+  if (engine !== "browser" && browserFollowUpCount > 0) {
+    throw new Error("--browser-follow-up requires --engine browser.");
+  }
+
   const sessionMode: SessionMode = engine === "browser" ? "browser" : "api";
   const browserConfig = await (async (): Promise<BrowserSessionConfig | undefined> => {
     if (sessionMode !== "browser") return undefined;
+    if (browserFollowup) {
+      return browserFollowup.browserConfig;
+    }
     const { buildBrowserConfig, resolveBrowserModelLabel } =
       await import("../src/cli/browserConfig.js");
-    return buildBrowserConfig({
+    const config = await buildBrowserConfig({
       ...options,
-      model: resolvedModel,
-      browserModelLabel: resolveBrowserModelLabel(cliModelArg, resolvedModel),
+      model: activeModel,
+      browserModelLabel: resolveBrowserModelLabel(cliModelArg, activeModel),
     });
+    return resolvedOptions.browserResumeConversationUrl
+      ? { ...config, resumeConversationUrl: resolvedOptions.browserResumeConversationUrl }
+      : config;
   })();
 
   if (previewMode) {
@@ -2095,21 +2110,6 @@ async function runRootCommand(options: CliOptions): Promise<void> {
       options.prompt = `${options.prompt.trim()}\n${userConfig.promptSuffix}`;
     }
     resolvedOptions.prompt = options.prompt;
-    if (options.followup) {
-      assertFollowupSupported({
-        engine,
-        model: resolvedModel,
-        baseUrl: resolvedBaseUrl,
-        azureEndpoint: resolvedOptions.azure?.endpoint,
-      });
-      if (normalizedMultiModels.length > 0) {
-        throw new Error("--followup cannot be combined with --models.");
-      }
-      const followup = await resolveFollowupReference(options.followup, options.followupModel);
-      resolvedOptions.previousResponseId = followup.responseId;
-      resolvedOptions.followupSessionId = followup.sessionId;
-      resolvedOptions.followupModel = options.followupModel;
-    }
     const runOptions = buildRunOptions(resolvedOptions, {
       preview: true,
       previewMode,
@@ -2167,22 +2167,6 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     options.prompt = `${options.prompt.trim()}\n${userConfig.promptSuffix}`;
   }
   resolvedOptions.prompt = options.prompt;
-  if (options.followup) {
-    assertFollowupSupported({
-      engine,
-      model: resolvedModel,
-      baseUrl: resolvedBaseUrl,
-      azureEndpoint: resolvedOptions.azure?.endpoint,
-    });
-    if (normalizedMultiModels.length > 0) {
-      throw new Error("--followup cannot be combined with --models.");
-    }
-    const followup = await resolveFollowupReference(options.followup, options.followupModel);
-    resolvedOptions.previousResponseId = followup.responseId;
-    resolvedOptions.followupSessionId = followup.sessionId;
-    resolvedOptions.followupModel = options.followupModel;
-  }
-
   const duplicateBlocked = await shouldBlockDuplicatePrompt({
     prompt: resolvedOptions.prompt,
     browserFollowUps: resolvedOptions.browserFollowUp,
@@ -2223,7 +2207,7 @@ async function runRootCommand(options: CliOptions): Promise<void> {
       executeBrowser: createRemoteBrowserExecutor({ host: remoteHost, token: remoteToken }),
     };
     console.log(chalk.dim(`Routing browser automation to remote host ${remoteHost}`));
-  } else if (browserConfig && resolvedModel.startsWith("gemini")) {
+  } else if (browserConfig && activeModel.startsWith("gemini")) {
     const { createGeminiWebExecutor } = await import("../src/gemini-web/index.js");
     browserDeps = {
       executeBrowser: createGeminiWebExecutor({
@@ -2263,6 +2247,19 @@ async function runRootCommand(options: CliOptions): Promise<void> {
     return;
   }
 
+  // Decide whether to block until completion:
+  // - explicit --wait / --no-wait wins
+  // - otherwise block for fast models (gpt-5.1, browser) and detach by default for pro API runs
+  let waitPreference = resolveWaitFlag({
+    waitFlag: options.wait,
+    model: activeModel,
+    engine,
+  });
+  if (remoteHost && waitPreference === false) {
+    console.log(chalk.dim("Remote browser runs require --wait; ignoring --no-wait."));
+    waitPreference = true;
+  }
+
   await sessionStore.ensureStorage();
   const baseRunOptions = buildRunOptions(resolvedOptions, {
     preview: false,
@@ -2287,6 +2284,7 @@ async function runRootCommand(options: CliOptions): Promise<void> {
       browserConfig,
       followupSessionId: resolvedOptions.followupSessionId,
       followupModel: resolvedOptions.followupModel,
+      browserResumeConversationUrl: resolvedOptions.browserResumeConversationUrl,
       waitPreference,
       youtube: options.youtube,
       generateImage: options.generateImage,
@@ -2301,14 +2299,14 @@ async function runRootCommand(options: CliOptions): Promise<void> {
   const liveRunOptions: RunOracleOptions = {
     ...baseRunOptions,
     sessionId: sessionMeta.id,
-    effectiveModelId,
+    effectiveModelId: resolvedOptions.effectiveModelId ?? effectiveModelId,
   };
   const disableDetachEnv = process.env.ORACLE_NO_DETACH === "1";
   const detachAllowed = remoteExecutionActive
     ? false
     : shouldDetachSession({
         engine,
-        model: resolvedModel,
+        model: activeModel,
         waitPreference,
         disableDetachEnv,
       });

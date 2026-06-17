@@ -4,6 +4,8 @@ import path from "node:path";
 import fg from "fast-glob";
 import type { ModelName, PreviewMode } from "../oracle.js";
 import { DEFAULT_MODEL, MODEL_CONFIGS } from "../oracle/config.js";
+import { normalizeThinkingTimeLevel } from "../oracle/thinkingTime.js";
+import type { ThinkingTimeLevel } from "../oracle/types.js";
 
 export function collectPaths(
   value: string | string[] | undefined,
@@ -156,6 +158,16 @@ export function parseSearchOption(value: string): boolean {
   throw new InvalidArgumentError('Search mode must be "on" or "off".');
 }
 
+export function parseThinkingTimeOption(value: string): ThinkingTimeLevel {
+  const normalized = normalizeThinkingTimeLevel(value);
+  if (normalized) {
+    return normalized;
+  }
+  throw new InvalidArgumentError(
+    'Thinking time must be one of "light", "standard", "extended", "heavy", or a ChatGPT UI alias like "instant", "medium", "high", or "extra-high".',
+  );
+}
+
 export function normalizeModelOption(value: string | undefined): string {
   return (value ?? "").trim();
 }
@@ -269,6 +281,16 @@ export function resolveApiModel(modelValue: string): ModelName {
     );
   }
   if (normalized.includes("gemini")) {
+    if (normalized.includes("3.5") && normalized.includes("flash")) {
+      return "gemini-3.5-flash";
+    }
+    if (
+      (normalized.includes("3.1") || normalized.includes("3_1")) &&
+      normalized.includes("flash") &&
+      normalized.includes("lite")
+    ) {
+      return "gemini-3.1-flash-lite";
+    }
     if (normalized.includes("3.1") || normalized.includes("3_1")) {
       return "gemini-3.1-pro";
     }
@@ -308,6 +330,16 @@ export function inferModelFromLabel(modelValue: string): ModelName {
     return "gemini-3-pro-deep-think" as ModelName;
   }
   if (normalized.includes("gemini")) {
+    if (normalized.includes("3.5") && normalized.includes("flash")) {
+      return "gemini-3.5-flash";
+    }
+    if (
+      (normalized.includes("3.1") || normalized.includes("3_1")) &&
+      normalized.includes("flash") &&
+      normalized.includes("lite")
+    ) {
+      return "gemini-3.1-flash-lite";
+    }
     if (normalized.includes("3.1") || normalized.includes("3_1")) {
       return "gemini-3.1-pro";
     }

@@ -164,6 +164,10 @@ export async function waitForDeepResearchCompletion(
   minTurnIndex?: number | null,
   Page?: ChromeClient["Page"],
   client?: ChromeClient,
+  options?: {
+    ignoredTargetKeys?: readonly string[];
+    requireScopedTargetOwner?: boolean;
+  },
 ): Promise<{
   text: string;
   html?: string;
@@ -176,146 +180,103 @@ export async function waitForDeepResearchCompletion(
     typeof minTurnIndex === "number" && Number.isFinite(minTurnIndex) && minTurnIndex >= 0
       ? Math.floor(minTurnIndex)
       : -1;
-
-  const attachedSessions = new Map<string, { url: string; type: string; targetId: string }>();
-
-  const onAttached = (params: unknown, sessionId?: string) => {
-    const targetInfo = (
-      params as { targetInfo?: { url?: string; type?: string; targetId?: string } } | undefined
-    )?.targetInfo;
-    const eventSessionId = (params as { sessionId?: string } | undefined)?.sessionId ?? sessionId;
-    if (eventSessionId) {
-      attachedSessions.set(eventSessionId, {
-        url: targetInfo?.url ?? "",
-        type: targetInfo?.type ?? "",
-        targetId: targetInfo?.targetId ?? "",
-      });
-    }
-  };
-
-  const onInfoChanged = (params: unknown) => {
-    const targetInfo = (
-      params as { targetInfo?: { url?: string; type?: string; targetId?: string } } | undefined
-    )?.targetInfo;
-    if (targetInfo?.targetId) {
-      for (const info of attachedSessions.values()) {
-        if (info.targetId === targetInfo.targetId) {
-          info.url = targetInfo.url ?? "";
-          info.type = targetInfo.type ?? "";
-        }
-      }
-    }
-  };
-
-  const onDetached = (params: unknown, sessionId?: string) => {
-    const eventSessionId = (params as { sessionId?: string } | undefined)?.sessionId ?? sessionId;
-    if (eventSessionId) {
-      attachedSessions.delete(eventSessionId);
-    }
-  };
-
-  if (client) {
-    client.on?.("Target.attachedToTarget", onAttached as never);
-    client.on?.("Target.targetInfoChanged", onInfoChanged as never);
-    client.on?.("Target.detachedFromTarget", onDetached as never);
-
-    await (client as any)
-      .send?.("Target.setDiscoverTargets", { discover: true })
-      .catch(() => undefined);
-    await (client as any)
-      .send?.("Target.setAutoAttach", {
-        autoAttach: true,
-        waitForDebuggerOnStart: false,
-        flatten: true,
-      })
-      .catch(() => undefined);
-  }
+  const scopedToNewTurns = minTurnLiteral >= 0;
+  const ignoredTargetKeys = new Set(options?.ignoredTargetKeys ?? []);
+  const requireScopedTargetOwner = options?.requireScopedTargetOwner === true;
 
   logger(`Monitoring Deep Research (timeout: ${Math.round(timeoutMs / 60_000)}min)...`);
 
-  try {
-    while (Date.now() - start < timeoutMs) {
-      const { result } = await Runtime.evaluate({
-        expression: buildDeepResearchCompletionPollExpression(minTurnLiteral),
-        returnByValue: true,
-      });
+  while (Date.now() - start < timeoutMs) {
+    const { result } = await Runtime.evaluate({
+      expression: buildDeepResearchCompletionPollExpression(minTurnLiteral),
+      returnByValue: true,
+    });
 
-      const val = result?.value as
-        | {
-            finished?: boolean;
-            stopVisible?: boolean;
-            textLength?: number;
-            hasIframe?: boolean;
-            hasActiveScopedResearch?: boolean;
-            accountBlocked?: boolean;
-          }
-        | undefined;
+    const val = result?.value as
+      | {
+          finished?: boolean;
+          stopVisible?: boolean;
+          textLength?: number;
+          hasIframe?: boolean;
+          hasActiveScopedResearch?: boolean;
+          accountBlocked?: boolean;
+        }
+      | undefined;
 
-      if (val?.accountBlocked) {
-        throw new BrowserAutomationError(
-          "ChatGPT account security block detected during Deep Research. Open chatgpt.com in Chrome, secure the account, then rerun Oracle.",
-          { stage: "chatgpt-account-blocked", code: "chatgpt-account-blocked" },
-        );
-      }
+    if (val?.accountBlocked) {
+      throw new BrowserAutomationError(
+        "ChatGPT account security block detected during Deep Research. Open chatgpt.com in Chrome, secure the account, then rerun Oracle.",
+        { stage: "chatgpt-account-blocked", code: "chatgpt-account-blocked" },
+      );
+    }
+    const activeScopedResearch = Boolean(val?.hasActiveScopedResearch);
 
-      const targetFrameResult = client
-        ? await readDeepResearchTargetResult(client, attachedSessions).catch(() => null)
-        : null;
-      const pageFrameResult = Page
+    // ChatGPT renders the Deep Research report inside an out-of-process,
+    // sandboxed iframe (connector_openai_deep_research.*.oaiusercontent.com),
+    // doubly nested and same-origin. That OOPIF does NOT appear in the main
+    // page's frame tree, so the in-page isolated-world path
+    // (readDeepResearchFrameResult) can never see it. The target-attach path
+    // (readDeepResearchTargetResult) attaches to the iframe's own CDP target and
+    // walks its nested frames, so it CAN read the report. Prefer the target path
+    // and fall back to the in-page frame path for legacy/inline rendering.
+    const targetResult = client
+      ? ((
+          await readDeepResearchTargetResult(
+            client,
+            ignoredTargetKeys,
+            requireScopedTargetOwner ? minTurnLiteral : -1,
+          ).catch(() => null)
+        )?.read ?? null)
+      : null;
+    // A completed target read is authoritative. If the target read is missing or
+    // only in-progress, still try the in-page frame path so an incomplete target
+    // read does not suppress a completed report there (legacy/inline rendering).
+    const inPageResult =
+      !targetResult?.completed && Page
         ? await readDeepResearchFrameResult(Runtime, Page).catch(() => null)
         : null;
-      const frameResult = targetFrameResult || pageFrameResult;
-      const scopedToNewTurns = minTurnLiteral >= 0;
-      if (
-        frameResult?.completed &&
-        frameResult.text &&
-        (Boolean(targetFrameResult?.completed) || !scopedToNewTurns || val?.hasActiveScopedResearch)
-      ) {
-        logger(`Deep Research completed (${Math.round((Date.now() - start) / 1000)}s elapsed)`);
-        return {
-          text: frameResult.text,
-          html: frameResult.html,
-          meta: { turnId: null, messageId: null },
-        };
-      }
-
-      // Completion detected
-      if (val?.finished) {
-        logger(`Deep Research completed (${Math.round((Date.now() - start) / 1000)}s elapsed)`);
-        return await extractDeepResearchResult(Runtime, logger, minTurnIndex ?? undefined);
-      }
-
-      // Progress logging every 60 seconds
-      const now = Date.now();
-      if (now - lastLogTime >= 60_000) {
-        const elapsed = Math.round((now - start) / 1000);
-        const chars = Math.max(val?.textLength ?? 0, frameResult?.textLength ?? 0);
-        const phase =
-          frameResult?.inProgress || val?.hasIframe
-            ? "researching"
-            : val?.stopVisible
-              ? "generating"
-              : "waiting";
-        logger(`Deep Research ${phase}... ${elapsed}s elapsed, ~${chars} chars`);
-        lastLogTime = now;
-      }
-
-      lastTextLength = Math.max(val?.textLength ?? 0, frameResult?.textLength ?? 0, lastTextLength);
-      await delay(DEEP_RESEARCH_POLL_INTERVAL_MS);
+    const read = pickPreferredDeepResearchRead(targetResult, inPageResult);
+    // A target-confirmed completion read the live connector iframe directly, so
+    // it is authoritative even when the main DOM exposes no assistant turn (the
+    // report lives entirely in the OOPIF). The main-DOM hasActiveScopedResearch
+    // heuristic no longer holds in that case, so don't gate on it.
+    const completedFromTarget = Boolean(targetResult?.completed);
+    if (
+      read?.completed &&
+      read.text &&
+      (completedFromTarget || !scopedToNewTurns || activeScopedResearch)
+    ) {
+      logger(`Deep Research completed (${Math.round((Date.now() - start) / 1000)}s elapsed)`);
+      return {
+        text: read.text,
+        html: read.html,
+        meta: { turnId: null, messageId: null },
+      };
     }
-  } finally {
-    if (client) {
-      await (client as any)
-        .send?.("Target.setAutoAttach", {
-          autoAttach: false,
-          waitForDebuggerOnStart: false,
-          flatten: true,
-        })
-        .catch(() => undefined);
-      (client as any).removeListener?.("Target.attachedToTarget", onAttached);
-      (client as any).removeListener?.("Target.targetInfoChanged", onInfoChanged);
-      (client as any).removeListener?.("Target.detachedFromTarget", onDetached);
+
+    // Completion detected
+    if (val?.finished) {
+      logger(`Deep Research completed (${Math.round((Date.now() - start) / 1000)}s elapsed)`);
+      return await extractDeepResearchResult(Runtime, logger, minTurnIndex ?? undefined);
     }
+
+    // Progress logging every 60 seconds
+    const now = Date.now();
+    if (now - lastLogTime >= 60_000) {
+      const elapsed = Math.round((now - start) / 1000);
+      const chars = Math.max(val?.textLength ?? 0, read?.textLength ?? 0);
+      const phase =
+        read?.inProgress || val?.hasIframe
+          ? "researching"
+          : val?.stopVisible
+            ? "generating"
+            : "waiting";
+      logger(`Deep Research ${phase}... ${elapsed}s elapsed, ~${chars} chars`);
+      lastLogTime = now;
+    }
+
+    lastTextLength = Math.max(val?.textLength ?? 0, read?.textLength ?? 0, lastTextLength);
+    await delay(DEEP_RESEARCH_POLL_INTERVAL_MS);
   }
 
   // Timeout — throw with metadata for potential reattach
@@ -395,6 +356,45 @@ interface DeepResearchFrameStatus {
   html?: string;
 }
 
+interface DeepResearchTargetScanResult {
+  read: DeepResearchFrameStatus | null;
+  targetKeys: string[];
+}
+
+interface DeepResearchTargetSessionResult {
+  confirmed: boolean;
+  read: DeepResearchFrameStatus | null;
+  frameId?: string;
+}
+
+/**
+ * Choose the authoritative Deep Research read between the target-attach result
+ * and the in-page frame result. A completed read wins (target preferred, since
+ * it reads the live OOPIF directly); otherwise the best in-progress/text-bearing
+ * read is kept so progress logging still advances. This preserves the legacy
+ * Page-first inline behaviour: when the target read is missing or incomplete,
+ * a completed in-page result is still returned.
+ */
+function pickPreferredDeepResearchRead(
+  targetResult: DeepResearchFrameStatus | null,
+  inPageResult: DeepResearchFrameStatus | null,
+): DeepResearchFrameStatus | null {
+  if (targetResult?.completed) {
+    return targetResult;
+  }
+  if (inPageResult?.completed) {
+    return inPageResult;
+  }
+  return targetResult ?? inPageResult;
+}
+
+export function pickPreferredDeepResearchReadForTest(
+  targetResult: DeepResearchFrameStatus | null,
+  inPageResult: DeepResearchFrameStatus | null,
+): DeepResearchFrameStatus | null {
+  return pickPreferredDeepResearchRead(targetResult, inPageResult);
+}
+
 async function readDeepResearchFrameResult(
   Runtime: ChromeClient["Runtime"],
   Page: ChromeClient["Page"],
@@ -414,142 +414,154 @@ async function readDeepResearchFrameResult(
     return null;
   }
   const frameTree = (await pageWithFrames.getFrameTree())?.frameTree;
-  const frameIds = collectDeepResearchFrameIds(frameTree);
-  let best: DeepResearchFrameStatus | null = null;
-
-  for (const frameId of frameIds) {
-    const world = await pageWithFrames
-      .createIsolatedWorld({
-        frameId,
-        worldName: "oracle-deep-research",
-        grantUniveralAccess: true,
-      })
-      .catch(() => null);
-    if (typeof world?.executionContextId !== "number") {
-      continue;
-    }
-    const response = await Runtime.evaluate({
-      expression: buildDeepResearchFrameStatusExpression(),
-      contextId: world.executionContextId,
-      returnByValue: true,
-    }).catch(() => null);
-    const value = response?.result?.value as DeepResearchFrameStatus | undefined;
-    if (value?.completed) {
-      return value;
-    }
-    if ((value?.textLength ?? 0) > (best?.textLength ?? 0) || value?.inProgress) {
-      best = value ?? null;
-    }
+  const frameId = findDeepResearchFrameId(frameTree);
+  if (!frameId) {
+    return null;
   }
-  return best;
+  const world = await pageWithFrames.createIsolatedWorld({
+    frameId,
+    worldName: "oracle-deep-research",
+    grantUniveralAccess: true,
+  });
+  if (typeof world.executionContextId !== "number") {
+    return null;
+  }
+  const { result } = await Runtime.evaluate({
+    expression: buildDeepResearchFrameStatusExpression(),
+    contextId: world.executionContextId,
+    returnByValue: true,
+  });
+  return (result?.value as DeepResearchFrameStatus | undefined) ?? null;
 }
 
 async function readDeepResearchTargetResult(
   client: ChromeClient,
-  attachedSessions?: Map<string, { url: string; type: string; targetId: string }>,
-): Promise<DeepResearchFrameStatus | null> {
+  ignoredTargetKeys: ReadonlySet<string> = new Set(),
+  minTurnIndex = -1,
+): Promise<DeepResearchTargetScanResult | null> {
   const rawClient = client as ChromeClient & {
     send?: (
       method: string,
       params?: Record<string, unknown>,
       sessionId?: string,
     ) => Promise<unknown>;
+    oraclePageSessionId?: string;
   };
   if (typeof rawClient.send !== "function") {
     return null;
   }
 
-  if (attachedSessions) {
-    for (const [sessionId, info] of attachedSessions.entries()) {
-      if (isDeepResearchTarget(info.url, info.type)) {
-        const value = await readDeepResearchTargetSession(rawClient, sessionId);
-        if (value?.completed) {
-          return value;
-        }
-        if (value?.inProgress || value?.textLength) {
-          return value;
-        }
-      }
-    }
-    return null;
-  }
+  // On the browser-WSEndpoint path, `client` is a session-bound wrapper whose
+  // domain methods target the page session but whose raw `send` is the
+  // browser-level send. We must therefore pass the page session id explicitly so
+  // Target.setAutoAttach binds to THIS page (not the whole browser). For a direct
+  // tab client this is undefined and `send` already defaults to the page session.
+  const pageSessionId = rawClient.oraclePageSessionId;
 
-  const sessionIds = new Set<string>();
+  const sessions = new Map<string, { targetId?: string; url: string }>();
   const ownedSessionIds = new Set<string>();
-  const attachedTargetIds = new Set<string>();
-
-  const onAttached = (params: unknown, sessionId?: string) => {
+  const onAttached = (params: unknown, parentSessionId?: string) => {
+    // chrome-remote-interface emits flattened target events both on the
+    // session-specific event name and on the shared base event. The second
+    // callback argument identifies the parent page session; ignore events from
+    // other tabs when this client wraps a shared browser WebSocket.
+    if (pageSessionId && parentSessionId !== pageSessionId) {
+      return;
+    }
     const targetInfo = (
-      params as { targetInfo?: { url?: string; type?: string; targetId?: string } } | undefined
+      params as { targetInfo?: { targetId?: string; url?: string; type?: string } } | undefined
     )?.targetInfo;
-    const eventSessionId = (params as { sessionId?: string } | undefined)?.sessionId ?? sessionId;
+    const eventSessionId =
+      (params as { sessionId?: string } | undefined)?.sessionId ?? parentSessionId;
     const url = targetInfo?.url ?? "";
     const type = targetInfo?.type ?? "";
-    const targetId = targetInfo?.targetId;
     if (eventSessionId && isDeepResearchTarget(url, type)) {
-      sessionIds.add(eventSessionId);
-      if (targetId) {
-        attachedTargetIds.add(targetId);
-      }
+      sessions.set(eventSessionId, { targetId: targetInfo?.targetId, url });
+      ownedSessionIds.add(eventSessionId);
     }
   };
 
   client.on?.("Target.attachedToTarget", onAttached as never);
   try {
-    await rawClient.send("Target.setDiscoverTargets", { discover: true }).catch(() => undefined);
+    // Scope discovery to the current Oracle-controlled page. `client` is
+    // connected to the conversation page target, so enabling auto-attach on this
+    // session only attaches THIS page's related targets (its Deep Research OOPIF
+    // subframe) and emits Target.attachedToTarget for them.
+    //
+    // We deliberately do NOT enumerate Target.getTargets / attachToTarget here:
+    // that scan is browser-wide, and in a shared/persistent Chrome profile it
+    // would surface another tab's completed Deep Research report and let it be
+    // saved into the current session (cross-tab leak). Only auto-attached,
+    // page-scoped sessions are treated as belonging to this run.
     await rawClient
-      .send("Target.setAutoAttach", {
-        autoAttach: true,
-        waitForDebuggerOnStart: false,
-        flatten: true,
-      })
+      .send(
+        "Target.setAutoAttach",
+        {
+          autoAttach: true,
+          waitForDebuggerOnStart: false,
+          flatten: true,
+        },
+        pageSessionId,
+      )
       .catch(() => undefined);
     await delay(100);
 
-    const targets = (await rawClient.send("Target.getTargets", {})) as
-      | {
-          targetInfos?: Array<{
-            targetId?: string;
-            type?: string;
-            url?: string;
-          }>;
-        }
-      | undefined;
-    for (const target of targets?.targetInfos ?? []) {
-      if (!target.targetId || !isDeepResearchTarget(target.url ?? "", target.type ?? "")) {
-        continue;
-      }
-      if (attachedTargetIds.has(target.targetId)) {
-        // Skip manual attach if already attached via auto-attach event to prevent CDP deadlock
-        continue;
-      }
-      const attached = (await rawClient
-        .send("Target.attachToTarget", { targetId: target.targetId, flatten: true })
-        .catch(() => null)) as { sessionId?: string } | null;
-      if (attached?.sessionId) {
-        sessionIds.add(attached.sessionId);
-        ownedSessionIds.add(attached.sessionId);
-        attachedTargetIds.add(target.targetId);
-      }
+    if (minTurnIndex >= 0) {
+      await rawClient.send("DOM.enable", {}, pageSessionId).catch(() => undefined);
+      await rawClient.send("Runtime.enable", {}, pageSessionId).catch(() => undefined);
     }
 
-    for (const sessionId of sessionIds) {
-      const value = await readDeepResearchTargetSession(rawClient, sessionId);
-      if (value?.completed) {
-        return value;
+    // Baseline targets and owner turns before the submitted prompt are removed
+    // first. Among remaining targets, a completed report is authoritative;
+    // otherwise retain the newest meaningful progress read for status logging.
+    let completed: DeepResearchFrameStatus | null = null;
+    let latestProgress: DeepResearchFrameStatus | null = null;
+    const targetKeys: string[] = [];
+    for (const [sessionId, target] of sessions) {
+      const sessionResult = await readDeepResearchTargetSession(rawClient, sessionId, target.url);
+      if (!sessionResult.confirmed) {
+        continue;
       }
-      if (value?.inProgress || value?.textLength) {
-        return value;
+      if (target.targetId) {
+        targetKeys.push(target.targetId);
+      }
+      if (target.targetId && ignoredTargetKeys.has(target.targetId)) {
+        continue;
+      }
+      if (minTurnIndex >= 0) {
+        const ownerTurnIndex = sessionResult.frameId
+          ? await readDeepResearchTargetOwnerTurnIndex(
+              rawClient,
+              sessionResult.frameId,
+              pageSessionId,
+            )
+          : null;
+        if (ownerTurnIndex === null || ownerTurnIndex < minTurnIndex) {
+          continue;
+        }
+      }
+      const value = sessionResult.read;
+      if (value?.completed) {
+        completed = value;
+      } else if (value && (value.inProgress || value.textLength > 0)) {
+        latestProgress = value;
       }
     }
-    return null;
+    return {
+      read: completed ?? latestProgress,
+      targetKeys,
+    };
   } finally {
     await rawClient
-      .send("Target.setAutoAttach", {
-        autoAttach: false,
-        waitForDebuggerOnStart: false,
-        flatten: true,
-      })
+      .send(
+        "Target.setAutoAttach",
+        {
+          autoAttach: false,
+          waitForDebuggerOnStart: false,
+          flatten: true,
+        },
+        pageSessionId,
+      )
       .catch(() => undefined);
     await Promise.all(
       Array.from(ownedSessionIds, (sessionId) =>
@@ -562,6 +574,61 @@ async function readDeepResearchTargetResult(
   }
 }
 
+export async function captureDeepResearchTargetKeys(client: ChromeClient): Promise<string[]> {
+  return (await readDeepResearchTargetResult(client))?.targetKeys ?? [];
+}
+
+async function readDeepResearchTargetOwnerTurnIndex(
+  rawClient: {
+    send: (
+      method: string,
+      params?: Record<string, unknown>,
+      sessionId?: string,
+    ) => Promise<unknown>;
+  },
+  frameId: string,
+  pageSessionId?: string,
+): Promise<number | null> {
+  const owner = (await rawClient
+    .send("DOM.getFrameOwner", { frameId }, pageSessionId)
+    .catch(() => null)) as { backendNodeId?: number } | null;
+  if (typeof owner?.backendNodeId !== "number") {
+    return null;
+  }
+  const resolved = (await rawClient
+    .send("DOM.resolveNode", { backendNodeId: owner.backendNodeId }, pageSessionId)
+    .catch(() => null)) as { object?: { objectId?: string } } | null;
+  const objectId = resolved?.object?.objectId;
+  if (!objectId) {
+    return null;
+  }
+  try {
+    const response = (await rawClient
+      .send(
+        "Runtime.callFunctionOn",
+        {
+          objectId,
+          functionDeclaration: `function() {
+            const selector = ${JSON.stringify(CONVERSATION_TURN_SELECTOR)};
+            const turn = this.closest(selector);
+            return turn ? Array.from(document.querySelectorAll(selector)).indexOf(turn) : null;
+          }`,
+          returnByValue: true,
+        },
+        pageSessionId,
+      )
+      .catch(() => null)) as { result?: { value?: unknown } } | null;
+    const value = response?.result?.value;
+    return typeof value === "number" && Number.isFinite(value) && value >= 0
+      ? Math.floor(value)
+      : null;
+  } finally {
+    await rawClient
+      .send("Runtime.releaseObject", { objectId }, pageSessionId)
+      .catch(() => undefined);
+  }
+}
+
 async function readDeepResearchTargetSession(
   rawClient: {
     send: (
@@ -571,13 +638,18 @@ async function readDeepResearchTargetSession(
     ) => Promise<unknown>;
   },
   sessionId: string,
-): Promise<DeepResearchFrameStatus | null> {
+  targetUrl: string,
+): Promise<DeepResearchTargetSessionResult> {
   await rawClient.send("Runtime.enable", {}, sessionId).catch(() => undefined);
   await rawClient.send("Page.enable", {}, sessionId).catch(() => undefined);
 
   const frameTree = (await rawClient
     .send("Page.getFrameTree", {}, sessionId)
     .catch(() => null)) as { frameTree?: DeepResearchFrameTree } | null;
+  const frameId = frameTree?.frameTree?.frame?.id;
+  if (!isConfirmedDeepResearchTarget(targetUrl, frameTree?.frameTree)) {
+    return { confirmed: false, read: null };
+  }
   const frameIds = collectDeepResearchFrameIds(frameTree?.frameTree);
   let best: DeepResearchFrameStatus | null = null;
 
@@ -602,7 +674,7 @@ async function readDeepResearchTargetSession(
       world.executionContextId,
     );
     if (value?.completed) {
-      return value;
+      return { confirmed: true, read: value, frameId };
     }
     if ((value?.textLength ?? 0) > (best?.textLength ?? 0) || value?.inProgress) {
       best = value;
@@ -611,13 +683,13 @@ async function readDeepResearchTargetSession(
 
   const topFrameValue = await evaluateDeepResearchFrameStatus(rawClient, sessionId);
   if (topFrameValue?.completed) {
-    return topFrameValue;
+    return { confirmed: true, read: topFrameValue, frameId };
   }
   if ((topFrameValue?.textLength ?? 0) > (best?.textLength ?? 0) || topFrameValue?.inProgress) {
     best = topFrameValue;
   }
 
-  return best;
+  return { confirmed: true, read: best, frameId };
 }
 
 async function evaluateDeepResearchFrameStatus(
@@ -646,11 +718,20 @@ async function evaluateDeepResearchFrameStatus(
 }
 
 function isDeepResearchTarget(url: string, type: string): boolean {
-  const lowerUrl = url.toLowerCase();
-  const lowerType = type.toLowerCase();
+  return type.toLowerCase() === "iframe" || isDeepResearchFrameDescriptor(url);
+}
+
+function isConfirmedDeepResearchTarget(
+  targetUrl: string,
+  tree: DeepResearchFrameTree | undefined,
+): boolean {
+  return isDeepResearchFrameDescriptor(targetUrl) || Boolean(findDeepResearchFrameId(tree));
+}
+
+function isDeepResearchFrameDescriptor(url: string, name = ""): boolean {
+  const descriptor = `${url}\n${name}`.toLowerCase();
   return (
-    lowerType === "iframe" &&
-    (lowerUrl.includes("connector_openai_deep_research") || lowerUrl.includes("deep-research"))
+    descriptor.includes("connector_openai_deep_research") || descriptor.includes("deep-research")
   );
 }
 
@@ -660,11 +741,7 @@ function findDeepResearchFrameId(tree: DeepResearchFrameTree | undefined): strin
   }
   const url = tree.frame.url ?? "";
   const name = tree.frame.name ?? "";
-  if (
-    url.includes("connector_openai_deep_research") ||
-    url.includes("deep-research") ||
-    name.includes("deep-research")
-  ) {
+  if (isDeepResearchFrameDescriptor(url, name)) {
     return tree.frame.id ?? null;
   }
   for (const child of tree.childFrames ?? []) {
@@ -737,9 +814,7 @@ function buildDeepResearchFrameStatusExpression(): string {
       return reportLines.join('\\n').trim();
     };
     const reportText = normalizeReport(rawText);
-    const hasCompletionMarker = String(rawText || '').split(/\\n+/).some((line) =>
-      isCompletionLine(line.trim()));
-    const completed = hasCompletionMarker &&
+    const completed = /research completed|badanie ukończone/i.test(rawText) &&
       reportText.length >= 40 &&
       !isPlaceholder(reportText);
     const inProgress = /researching|badanie|searching|searches|wyszukiwa|citation|cytat|source|źród|reading|completed|ukończone/i.test(rawText);
@@ -757,6 +832,13 @@ export function findDeepResearchFrameIdForTest(
   tree: DeepResearchFrameTree | undefined,
 ): string | null {
   return findDeepResearchFrameId(tree);
+}
+
+export function isConfirmedDeepResearchTargetForTest(
+  targetUrl: string,
+  tree: DeepResearchFrameTree | undefined,
+): boolean {
+  return isConfirmedDeepResearchTarget(targetUrl, tree);
 }
 
 export function buildDeepResearchFrameStatusExpressionForTest(): string {
@@ -817,9 +899,9 @@ function buildDeepResearchStatusExpression(): string {
     });
     const turns = document.querySelectorAll('[data-message-author-role="assistant"]');
     const lastTurn = turns[turns.length - 1];
+    const finished = Boolean(lastTurn?.querySelector?.(${finishedSelector}));
     const text = (lastTurn?.textContent || '').trim();
     const normalized = text.toLowerCase().replace(/\\s+/g, ' ').trim();
-    const finished = (Boolean(lastTurn?.querySelector?.(${finishedSelector})) || normalized.includes('research completed') || normalized.includes('badanie ukończone'));
     const placeholderOnly = /^(called tool|used tool|użyto narzędzia|narzędzie wywołane)$/.test(normalized);
     const textLength = text.length;
     return {
@@ -864,7 +946,7 @@ function buildDeepResearchCompletionPollExpression(minTurnIndex: number): string
       normalized === 'used tool' ||
       normalized === 'użyto narzędzia' ||
       normalized === 'narzędzie wywołane';
-    const finished = (Boolean(lastTurn?.querySelector(${finishedSelector})) || normalized.includes('research completed') || normalized.includes('badanie ukończone')) &&
+    const finished = Boolean(lastTurn?.querySelector(${finishedSelector})) &&
       textLength >= 40 &&
       !isToolStub;
     const hasIframe = Array.from(document.querySelectorAll('iframe')).some(f => {
