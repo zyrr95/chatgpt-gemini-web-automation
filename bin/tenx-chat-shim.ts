@@ -11,7 +11,11 @@ if (warmup.status !== 0) {
   throw new Error("Unable to install or locate 10x-chat with npx.");
 }
 
-const cliPath = await patchLatestTenXChatCache(path.join(os.homedir(), ".npm", "_npx"));
+const npmCacheDir =
+  process.env.NPM_CONFIG_CACHE?.trim() ||
+  process.env.npm_config_cache?.trim() ||
+  path.join(os.homedir(), ".npm");
+const cliPath = await patchLatestTenXChatCache(path.join(npmCacheDir, "_npx"));
 const child = spawn(process.execPath, [cliPath, ...process.argv.slice(2)], { stdio: "inherit" });
 child.once("error", (error) => {
   console.error(error.message);
