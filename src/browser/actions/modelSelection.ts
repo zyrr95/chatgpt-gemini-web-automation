@@ -189,7 +189,10 @@ function buildModelSelectionExpression(
             ? '5-0'
           : null;
     const wantsPro = normalizedTarget.includes(' pro') || normalizedTarget.endsWith(' pro') || normalizedTokens.includes('pro');
-    const wantsInstant = normalizedTarget.includes('instant');
+    const fastAliases = ['instant', 'fast', 'quick'];
+    const thinkingAliases = ['thinking', 'high', 'reasoning'];
+    const hasAnyAlias = (value, aliases) => aliases.some((alias) => hasToken(value, alias));
+    const wantsInstant = hasAnyAlias(normalizedTarget, fastAliases);
     const wantsThinking = normalizedTarget.includes('thinking');
     const targetUsesCurrentGpt55Alias =
       desiredVersion === '5-5' || normalizedTarget === 'pro' || normalizedTarget === 'chatgpt pro';
@@ -243,7 +246,7 @@ function buildModelSelectionExpression(
       );
       if (!label) return false;
       if (label.includes('click to remove')) return false;
-      const modelTokens = ['chatgpt', 'gpt', 'instant', 'thinking', 'pro', 'extended', 'standard', 'heavy', 'light'];
+      const modelTokens = ['chatgpt', 'gpt', 'instant', 'thinking', 'pro', 'high', 'extended', 'standard', 'heavy', 'light'];
       return modelTokens.some((token) => hasToken(label, token));
     };
     const findModelButton = () => {
@@ -277,7 +280,7 @@ function buildModelSelectionExpression(
       } catch {}
     };
 
-    const getButtonLabel = () => (button.textContent ?? '').trim();
+    const getButtonLabel = () => ((findModelButton() ?? button).textContent ?? '').trim();
     const getComposerModelLabel = () =>
       (document.querySelector(COMPOSER_MODEL_SIGNAL_SELECTOR)?.textContent ?? '').trim();
     const readComposerModelSignal = () => normalizeText(getComposerModelLabel());
@@ -334,7 +337,7 @@ function buildModelSelectionExpression(
       }
       if (wantsPro && labelHasLegacyProVersion(normalizedLabel)) return false;
       if (wantsPro && !labelHasProWord(normalizedLabel)) return false;
-      if (wantsInstant && !normalizedLabel.includes('instant')) return false;
+      if (wantsInstant && !hasAnyAlias(normalizedLabel, fastAliases)) return false;
       if (
         wantsThinking &&
         desiredVersion === '5-4' &&
@@ -343,11 +346,11 @@ function buildModelSelectionExpression(
       ) {
         return true;
       }
-      if (wantsThinking && !normalizedLabel.includes('thinking')) return false;
+      if (wantsThinking && !hasAnyAlias(normalizedLabel, thinkingAliases)) return false;
       // Also reject if button has variants we DON'T want
       if (!wantsPro && normalizedLabel.includes(' pro')) return false;
-      if (!wantsInstant && normalizedLabel.includes('instant')) return false;
-      if (!wantsThinking && normalizedLabel.includes('thinking')) return false;
+      if (!wantsInstant && hasAnyAlias(normalizedLabel, fastAliases)) return false;
+      if (!wantsThinking && hasAnyAlias(normalizedLabel, thinkingAliases)) return false;
       return true;
     };
     const buttonHasGenericLabel = () => {
@@ -498,8 +501,8 @@ function buildModelSelectionExpression(
       }
       const candidateGpt55VisibleAlias = isTargetGpt55VisibleAlias(normalizedText);
       const candidateHasThinking =
-        normalizedText.includes('thinking') ||
-        normalizedTestId.includes('thinking') ||
+        hasAnyAlias(normalizedText, thinkingAliases) ||
+        hasAnyAlias(normalizedTestId, thinkingAliases) ||
         (wantsThinking && desiredVersion === '5-4' && exactTestIdMatch);
       const candidateHasLegacyProVersion = labelHasLegacyProVersion(normalizedText);
       const candidateHasPro =
@@ -507,7 +510,7 @@ function buildModelSelectionExpression(
         normalizedText.includes('proresearch') ||
         normalizedTestId.includes('pro');
       const candidateHasInstant =
-        normalizedText.includes('instant') || normalizedTestId.includes('instant');
+        hasAnyAlias(normalizedText, fastAliases) || hasAnyAlias(normalizedTestId, fastAliases);
       if (wantsPro && candidateHasThinking) return 0;
       if (wantsPro && candidateHasLegacyProVersion) return 0;
       if (wantsPro && !candidateHasPro) return 0;
@@ -562,18 +565,18 @@ function buildModelSelectionExpression(
       }
       // Similarly for Thinking variant
       if (wantsThinking) {
-        if (!normalizedText.includes('thinking') && !normalizedTestId.includes('thinking')) {
+        if (!hasAnyAlias(normalizedText, thinkingAliases) && !hasAnyAlias(normalizedTestId, thinkingAliases)) {
           score -= 80;
         }
-      } else if (normalizedText.includes('thinking') || normalizedTestId.includes('thinking')) {
+      } else if (hasAnyAlias(normalizedText, thinkingAliases) || hasAnyAlias(normalizedTestId, thinkingAliases)) {
         score -= 40;
       }
       // Similarly for Instant variant
       if (wantsInstant) {
-        if (!normalizedText.includes('instant') && !normalizedTestId.includes('instant')) {
+        if (!hasAnyAlias(normalizedText, fastAliases) && !hasAnyAlias(normalizedTestId, fastAliases)) {
           score -= 80;
         }
-      } else if (normalizedText.includes('instant') || normalizedTestId.includes('instant')) {
+      } else if (hasAnyAlias(normalizedText, fastAliases) || hasAnyAlias(normalizedTestId, fastAliases)) {
         score -= 40;
       }
       return Math.max(score, 0);
@@ -762,7 +765,18 @@ function buildComposerSignalMatchers(targetModel: string): ComposerSignalMatcher
     return { includesAny: ["pro"], excludesAny: ["thinking"], allowBlank: false };
   }
   if (normalized.includes("thinking")) {
-    return { includesAny: ["thinking"], excludesAny: ["pro"], allowBlank: false };
+    return {
+      includesAny: ["thinking", "high", "reasoning"],
+      excludesAny: ["pro"],
+      allowBlank: false,
+    };
+  }
+  if (normalized === "fast") {
+    return {
+      includesAny: ["instant", "fast", "quick"],
+      excludesAny: ["thinking", "high", "reasoning", "pro"],
+      allowBlank: false,
+    };
   }
   if (normalized.includes("instant")) {
     return { includesAny: ["instant"], excludesAny: ["thinking", "pro"], allowBlank: false };
@@ -799,6 +813,19 @@ function buildModelMatchersLiteral(targetModel: string): {
   push(`chatgpt ${dotless}`, labelTokens);
   push(`gpt ${base}`, labelTokens);
   push(`gpt ${dotless}`, labelTokens);
+
+  if (base === "fast") {
+    for (const alias of ["instant", "fast", "quick"]) {
+      push(alias, labelTokens);
+      push(alias, testIdTokens);
+    }
+  }
+  if (base === "thinking") {
+    for (const alias of ["thinking", "high", "reasoning"]) {
+      push(alias, labelTokens);
+      push(alias, testIdTokens);
+    }
+  }
   // Numeric variations (5.5 <-> 55 <-> gpt-5-5)
   if (base.includes("5.5") || base.includes("5-5") || base.includes("55")) {
     push("5.5", labelTokens);

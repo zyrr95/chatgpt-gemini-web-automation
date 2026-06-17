@@ -107,7 +107,7 @@ describe("summarizeModelRunsForConsult", () => {
       thinkingTime: "extended",
       researchMode: "deep",
       archiveConversations: "never",
-      desiredModel: "GPT-5.2",
+      desiredModel: "GPT-5.5",
       cookieSync: false,
     });
   });

@@ -26,18 +26,18 @@ const DEFAULT_CHROME_PROFILE = "Default";
 const BROWSER_MODEL_LABELS: [ModelName, string][] = [
   // Most specific first (e.g., "gpt-5.2-thinking" before "gpt-5.2")
   ["gpt-5.5-pro", "Pro"],
-  ["gpt-5.5-instant", "GPT-5.5 Instant"],
-  ["gpt-5.5", "Thinking 5.5"],
+  ["gpt-5.5-instant", "Fast"],
+  ["gpt-5.5", "Thinking"],
   ["gpt-5.4-pro", "Pro"],
-  ["gpt-5.2-thinking", "GPT-5.2 Thinking"],
-  ["gpt-5.2-instant", "GPT-5.2 Instant"],
+  ["gpt-5.2-thinking", "Medium"],
+  ["gpt-5.2-instant", "Instant"],
   ["gpt-5.2-pro", "Pro"],
   ["gpt-5.1-pro", "Pro"],
   ["gpt-5-pro", "Pro"],
   // Base models last (least specific)
-  ["gpt-5.4", "Thinking 5.4"],
-  ["gpt-5.2", "GPT-5.2"], // Selects "Auto" in ChatGPT UI
-  ["gpt-5.1", "GPT-5.2"], // Legacy alias → Auto
+  ["gpt-5.4", "Thinking"],
+  ["gpt-5.2", "GPT-5.5"], // Selects "GPT-5.5" (the base model) in ChatGPT UI
+  ["gpt-5.1", "GPT-5.5"], // Legacy alias → GPT-5.5
   ["gemini-3-pro", "Gemini 3 Pro"],
   ["gemini-3-pro-deep-think", "gemini-3-deep-think"],
 ];
@@ -115,7 +115,7 @@ export function normalizeChatGptModelForBrowser(model: ModelName): ModelName {
     return normalized;
   }
 
-  // Legacy aliases: map to base GPT-5.2 (Auto)
+  // Legacy aliases: map to the current base GPT-5.5 model.
   if (normalized === "gpt-5.1") {
     return "gpt-5.2";
   }
@@ -211,7 +211,7 @@ export async function buildBrowserConfig(
     cookieNames,
     inlineCookies: inline?.cookies,
     inlineCookiesSource: inline?.source ?? null,
-    headless: undefined, // disable headless; Cloudflare blocks it
+    headless: options.browserHeadless ? true : undefined,
     keepBrowser: options.browserKeepBrowser ? true : undefined,
     manualLogin: options.browserManualLogin === undefined ? undefined : options.browserManualLogin,
     manualLoginProfileDir: options.browserManualLoginProfileDir ?? undefined,

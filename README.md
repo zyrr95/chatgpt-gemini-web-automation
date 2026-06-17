@@ -116,6 +116,13 @@ Engine auto-picks API when `OPENAI_API_KEY` is set, otherwise browser; browser i
 
 ## Integration
 
+**Oracle Web API/UI**
+
+- The private Oracle1 deployment exposes ChatGPT and Gemini chat, Deep Research, and image
+  generation through stable `fast` and `thinking` model tiers.
+- See [docs/oracle-web.md](docs/oracle-web.md) for API examples, token retrieval, login maintenance,
+  deployment, rollback, and troubleshooting.
+
 **CLI**
 
 - API mode expects API keys in your environment: `OPENAI_API_KEY` (GPT-5.x), `GEMINI_API_KEY` (Gemini 3.1 Pro / Gemini 3 Pro), `ANTHROPIC_API_KEY` (Claude Sonnet 4.6 / Opus 4.1).

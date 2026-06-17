@@ -185,6 +185,22 @@ describe("Deep Research iframe helpers", () => {
     expect(result.text).not.toContain("searches");
     expect(result.textLength).toBeGreaterThan(40);
   });
+
+  it("does not treat a research plan as a completed report", () => {
+    const expression = buildDeepResearchFrameStatusExpressionForTest();
+    const result = new vm.Script(expression).runInNewContext({
+      document: {
+        body: {
+          innerText:
+            "CSS anchor positioning support\nSearch MDN compatibility notes.\nReview browser release notes.\nStart\nPlan starts in 60 seconds.",
+          innerHTML: "<main>Research plan</main>",
+        },
+      },
+    }) as { completed?: boolean; text?: string };
+
+    expect(result.completed).toBe(false);
+    expect(result.text).toBeUndefined();
+  });
 });
 
 describe("waitForResearchPlanAutoConfirm", () => {
@@ -434,6 +450,84 @@ describe("waitForDeepResearchCompletion", () => {
       expect.objectContaining({ contextId: 12, returnByValue: true }),
       "deep-session",
     );
+  });
+
+  it("accepts a current-page Deep Research target during a scoped run", async () => {
+    mockRuntime.evaluate.mockResolvedValueOnce({
+      result: {
+        value: {
+          finished: false,
+          stopVisible: false,
+          textLength: 0,
+          hasIframe: false,
+          hasActiveScopedResearch: false,
+        },
+      },
+    });
+    const listeners = new Map<string, (params: unknown, sessionId?: string) => void>();
+    const mockClient = {
+      on: vi.fn((event: string, listener: (params: unknown, sessionId?: string) => void) => {
+        listeners.set(event, listener);
+      }),
+      removeListener: vi.fn(),
+      send: vi.fn(async (method: string, params?: unknown, sessionId?: string) => {
+        if (method === "Target.setAutoAttach") {
+          listeners.get("Target.attachedToTarget")?.({
+            sessionId: "deep-session",
+            targetInfo: {
+              type: "iframe",
+              url: "https://connector_openai_deep_research.web-sandbox.oaiusercontent.com/",
+            },
+          });
+          return {};
+        }
+        if (method === "Target.getTargets") return { targetInfos: [] };
+        if (method === "Page.getFrameTree" && sessionId === "deep-session") {
+          return {
+            frameTree: {
+              frame: {
+                id: "sandbox",
+                url: "https://connector_openai_deep_research.web-sandbox.oaiusercontent.com/",
+              },
+              childFrames: [{ frame: { id: "root-frame", name: "root", url: "about:blank" } }],
+            },
+          };
+        }
+        if (method === "Page.createIsolatedWorld" && sessionId === "deep-session") {
+          return {
+            executionContextId: (params as { frameId?: string }).frameId === "root-frame" ? 12 : 11,
+          };
+        }
+        if (
+          method === "Runtime.evaluate" &&
+          sessionId === "deep-session" &&
+          (params as { contextId?: number }).contextId === 12
+        ) {
+          return {
+            result: {
+              value: {
+                completed: true,
+                inProgress: false,
+                textLength: 80,
+                text: "CURRENT_SCOPED_REPORT https://example.com/report",
+              },
+            },
+          };
+        }
+        return {};
+      }),
+    };
+
+    const result = await waitForDeepResearchCompletion(
+      mockRuntime as never,
+      mockLogger,
+      60_000,
+      1,
+      undefined,
+      mockClient as never,
+    );
+
+    expect(result.text).toBe("CURRENT_SCOPED_REPORT https://example.com/report");
   });
 
   it("does not complete from an unscoped frame result during a scoped run", async () => {

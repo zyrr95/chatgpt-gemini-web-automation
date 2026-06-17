@@ -418,6 +418,15 @@ describe("browser model selection matchers", () => {
     expect(expression).toContain("if (wantsInstant && !candidateHasInstant) return 0;");
   });
 
+  it("resolves the stable Fast target to the current Instant UI label", async () => {
+    await expect(
+      evaluateMenuModelSelectionExpression("Fast", {
+        label: "Instant",
+        testId: "model-switcher-gpt-5-5",
+      }),
+    ).resolves.toEqual({ status: "switched", label: "Instant" });
+  });
+
   it("selects the observed bare GPT-5.5 row when its label is Instant", async () => {
     await expect(
       evaluateMenuModelSelectionExpression("GPT-5.5 Instant", {
@@ -512,6 +521,15 @@ describe("browser model selection matchers", () => {
     const expression = buildModelSelectionExpressionForTest("Thinking 5.5");
     expect(expression).toContain("if (wantsThinking && !candidateHasThinking) return 0;");
     expect(expression).not.toContain("candidateGpt55VisibleAlias ||\n        labelHasProWord");
+  });
+
+  it("resolves the stable Thinking target to the current High UI label", async () => {
+    await expect(
+      evaluateMenuModelSelectionExpression("Thinking", {
+        label: "High",
+        testId: "model-switcher-gpt-5-5",
+      }),
+    ).resolves.toEqual({ status: "switched", label: "High" });
   });
 
   it("selects Thinking instead of the generic Instant row for GPT-5.5", async () => {
@@ -672,13 +690,23 @@ describe("browser model selection matchers", () => {
       allowBlank: false,
     });
     expect(buildComposerSignalMatchersForTest("Thinking 5.5")).toEqual({
-      includesAny: ["thinking"],
+      includesAny: ["thinking", "high", "reasoning"],
       excludesAny: ["pro"],
       allowBlank: false,
     });
     expect(buildComposerSignalMatchersForTest("GPT-5.2 Instant")).toEqual({
       includesAny: ["instant"],
       excludesAny: ["thinking", "pro"],
+      allowBlank: false,
+    });
+    expect(buildComposerSignalMatchersForTest("Fast")).toEqual({
+      includesAny: ["instant", "fast", "quick"],
+      excludesAny: ["thinking", "high", "reasoning", "pro"],
+      allowBlank: false,
+    });
+    expect(buildComposerSignalMatchersForTest("Thinking")).toEqual({
+      includesAny: ["thinking", "high", "reasoning"],
+      excludesAny: ["pro"],
       allowBlank: false,
     });
   });
@@ -708,6 +736,8 @@ describe("browser model selection matchers", () => {
     expect(expression).toContain('data-testid="model-switcher-dropdown-button"');
     expect(expression).toContain("button.__composer-pill[aria-haspopup=");
     expect(expression).toContain("const findModelButton = () =>");
+    expect(expression).toContain("const getButtonLabel = () => ((findModelButton() ?? button)");
     expect(expression).toContain("button.__composer-pill')).find(looksLikeModelPill)");
+    expect(expression).toContain("'high'");
   });
 });

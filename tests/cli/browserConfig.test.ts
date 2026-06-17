@@ -23,14 +23,19 @@ describe("buildBrowserConfig", () => {
     });
   });
 
-  test("maps gpt-5.4 browser runs to Thinking 5.4", async () => {
+  test("maps thinking browser runs to a stable semantic target", async () => {
     const config = await buildBrowserConfig({ model: "gpt-5.4" });
-    expect(config.desiredModel).toBe("Thinking 5.4");
+    expect(config.desiredModel).toBe("Thinking");
   });
 
-  test("keeps version signal for gpt-5.5 Instant browser runs", async () => {
+  test("passes explicit headless mode through to browser automation", async () => {
+    const config = await buildBrowserConfig({ model: "gpt-5.5-instant", browserHeadless: true });
+    expect(config.headless).toBe(true);
+  });
+
+  test("maps fast browser runs to a stable semantic target", async () => {
     const config = await buildBrowserConfig({ model: "gpt-5.5-instant" });
-    expect(config.desiredModel).toBe("GPT-5.5 Instant");
+    expect(config.desiredModel).toBe("Fast");
   });
 
   test("sets model strategy when provided", async () => {
@@ -89,10 +94,10 @@ describe("buildBrowserConfig", () => {
       maxConcurrentTabs: 5,
       cookieSyncWaitMs: 4_000,
       cookieSync: false,
-      headless: undefined,
+      headless: true,
       hideWindow: true,
       keepBrowser: true,
-      desiredModel: "GPT-5.2",
+      desiredModel: "GPT-5.5",
       debug: true,
       allowCookieErrors: true,
     });
@@ -120,7 +125,7 @@ describe("buildBrowserConfig", () => {
       model: "gpt-5.1",
       browserModelLabel: "gpt-5.1",
     });
-    expect(config.desiredModel).toBe("GPT-5.2");
+    expect(config.desiredModel).toBe("GPT-5.5");
   });
 
   test("maps thinking Gemini model to thinking label", async () => {
@@ -142,7 +147,7 @@ describe("buildBrowserConfig", () => {
       model: "gpt-5.1",
       browserModelLabel: "  ChatGPT 5.1 Instant  ",
     });
-    expect(config.desiredModel).toBe("GPT-5.2");
+    expect(config.desiredModel).toBe("GPT-5.5");
   });
 
   test("parses remoteChrome host targets", async () => {
@@ -272,7 +277,7 @@ describe("buildBrowserConfig", () => {
       chatgptUrl: "https://chatgpt.com/?temporary-chat=true",
     });
     expect(config.url).toBe("https://chatgpt.com/?temporary-chat=true");
-    expect(config.desiredModel).toBe("GPT-5.2");
+    expect(config.desiredModel).toBe("GPT-5.5");
   });
 
   test("accepts IPv6 remoteChrome targets wrapped in brackets", async () => {
@@ -313,19 +318,18 @@ describe("buildBrowserConfig", () => {
 
 describe("resolveBrowserModelLabel", () => {
   test("returns canonical ChatGPT label when CLI value matches API model", () => {
-    expect(resolveBrowserModelLabel("gpt-5.5-pro", "gpt-5.5-pro")).toBe("Pro");
-    expect(resolveBrowserModelLabel("gpt-5.5-instant", "gpt-5.5-instant")).toBe("GPT-5.5 Instant");
-    expect(resolveBrowserModelLabel("gpt-5.5", "gpt-5.5")).toBe("Thinking 5.5");
+    expect(resolveBrowserModelLabel("gpt-5.5-instant", "gpt-5.5-instant")).toBe("Fast");
+    expect(resolveBrowserModelLabel("gpt-5.5", "gpt-5.5")).toBe("Thinking");
     expect(resolveBrowserModelLabel("gpt-5.4-pro", "gpt-5.4-pro")).toBe("Pro");
-    expect(resolveBrowserModelLabel("gpt-5.4", "gpt-5.4")).toBe("Thinking 5.4");
+    expect(resolveBrowserModelLabel("gpt-5.4", "gpt-5.4")).toBe("Thinking");
     expect(resolveBrowserModelLabel("gpt-5-pro", "gpt-5-pro")).toBe("Pro");
     expect(resolveBrowserModelLabel("gpt-5.2-pro", "gpt-5.2-pro")).toBe("Pro");
     expect(resolveBrowserModelLabel("gpt-5.1-pro", "gpt-5.1-pro")).toBe("Pro");
-    expect(resolveBrowserModelLabel("GPT-5.1", "gpt-5.1")).toBe("GPT-5.2");
+    expect(resolveBrowserModelLabel("GPT-5.1", "gpt-5.1")).toBe("GPT-5.5");
   });
 
   test("falls back to canonical label when input is empty", () => {
-    expect(resolveBrowserModelLabel("", "gpt-5.1")).toBe("GPT-5.2");
+    expect(resolveBrowserModelLabel("", "gpt-5.1")).toBe("GPT-5.5");
   });
 
   test("preserves descriptive labels to target alternate picker entries", () => {
@@ -334,7 +338,7 @@ describe("resolveBrowserModelLabel", () => {
 
   test("supports undefined or whitespace-only input", () => {
     expect(resolveBrowserModelLabel(undefined, "gpt-5.2-pro")).toBe("Pro");
-    expect(resolveBrowserModelLabel("   ", "gpt-5.1")).toBe("GPT-5.2");
+    expect(resolveBrowserModelLabel("   ", "gpt-5.1")).toBe("GPT-5.5");
   });
 
   test("trims descriptive labels before returning them", () => {

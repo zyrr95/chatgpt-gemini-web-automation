@@ -457,6 +457,7 @@ program
     false,
   )
   .option("-v, --verbose", "Enable verbose logging for all operations.", false)
+  .option("--silent", "Suppress streaming response output and verbose logs in the terminal.", false)
   .addOption(
     new Option(
       "--notify",

@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /opt/oracle-node/bin/node /opt/oracle-web/dist/bin/tenx-chat-shim.js "$@"

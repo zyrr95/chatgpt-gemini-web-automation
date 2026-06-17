@@ -1,0 +1,18 @@
+[Unit]
+Description=Oracle Web API and UI
+After=network-online.target oracle-xvfb.service
+Wants=network-online.target oracle-xvfb.service
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/opt/oracle-web
+EnvironmentFile=/etc/oracle-web/oracle-web.env
+Environment=PATH=/opt/oracle-node/bin:/usr/local/bin:/usr/bin:/bin
+Environment=DISPLAY=:99
+ExecStart=/opt/oracle-node/bin/node /opt/oracle-web/dist/bin/oracle-web.js
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

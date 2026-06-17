@@ -177,74 +177,145 @@ export async function waitForDeepResearchCompletion(
       ? Math.floor(minTurnIndex)
       : -1;
 
+  const attachedSessions = new Map<string, { url: string; type: string; targetId: string }>();
+
+  const onAttached = (params: unknown, sessionId?: string) => {
+    const targetInfo = (
+      params as { targetInfo?: { url?: string; type?: string; targetId?: string } } | undefined
+    )?.targetInfo;
+    const eventSessionId = (params as { sessionId?: string } | undefined)?.sessionId ?? sessionId;
+    if (eventSessionId) {
+      attachedSessions.set(eventSessionId, {
+        url: targetInfo?.url ?? "",
+        type: targetInfo?.type ?? "",
+        targetId: targetInfo?.targetId ?? "",
+      });
+    }
+  };
+
+  const onInfoChanged = (params: unknown) => {
+    const targetInfo = (
+      params as { targetInfo?: { url?: string; type?: string; targetId?: string } } | undefined
+    )?.targetInfo;
+    if (targetInfo?.targetId) {
+      for (const info of attachedSessions.values()) {
+        if (info.targetId === targetInfo.targetId) {
+          info.url = targetInfo.url ?? "";
+          info.type = targetInfo.type ?? "";
+        }
+      }
+    }
+  };
+
+  const onDetached = (params: unknown, sessionId?: string) => {
+    const eventSessionId = (params as { sessionId?: string } | undefined)?.sessionId ?? sessionId;
+    if (eventSessionId) {
+      attachedSessions.delete(eventSessionId);
+    }
+  };
+
+  if (client) {
+    client.on?.("Target.attachedToTarget", onAttached as never);
+    client.on?.("Target.targetInfoChanged", onInfoChanged as never);
+    client.on?.("Target.detachedFromTarget", onDetached as never);
+
+    await (client as any)
+      .send?.("Target.setDiscoverTargets", { discover: true })
+      .catch(() => undefined);
+    await (client as any)
+      .send?.("Target.setAutoAttach", {
+        autoAttach: true,
+        waitForDebuggerOnStart: false,
+        flatten: true,
+      })
+      .catch(() => undefined);
+  }
+
   logger(`Monitoring Deep Research (timeout: ${Math.round(timeoutMs / 60_000)}min)...`);
 
-  while (Date.now() - start < timeoutMs) {
-    const { result } = await Runtime.evaluate({
-      expression: buildDeepResearchCompletionPollExpression(minTurnLiteral),
-      returnByValue: true,
-    });
+  try {
+    while (Date.now() - start < timeoutMs) {
+      const { result } = await Runtime.evaluate({
+        expression: buildDeepResearchCompletionPollExpression(minTurnLiteral),
+        returnByValue: true,
+      });
 
-    const val = result?.value as
-      | {
-          finished?: boolean;
-          stopVisible?: boolean;
-          textLength?: number;
-          hasIframe?: boolean;
-          hasActiveScopedResearch?: boolean;
-          accountBlocked?: boolean;
-        }
-      | undefined;
+      const val = result?.value as
+        | {
+            finished?: boolean;
+            stopVisible?: boolean;
+            textLength?: number;
+            hasIframe?: boolean;
+            hasActiveScopedResearch?: boolean;
+            accountBlocked?: boolean;
+          }
+        | undefined;
 
-    if (val?.accountBlocked) {
-      throw new BrowserAutomationError(
-        "ChatGPT account security block detected during Deep Research. Open chatgpt.com in Chrome, secure the account, then rerun Oracle.",
-        { stage: "chatgpt-account-blocked", code: "chatgpt-account-blocked" },
-      );
-    }
+      if (val?.accountBlocked) {
+        throw new BrowserAutomationError(
+          "ChatGPT account security block detected during Deep Research. Open chatgpt.com in Chrome, secure the account, then rerun Oracle.",
+          { stage: "chatgpt-account-blocked", code: "chatgpt-account-blocked" },
+        );
+      }
 
-    const frameResult = Page
-      ? await readDeepResearchFrameResult(Runtime, Page).catch(() => null)
-      : client
-        ? await readDeepResearchTargetResult(client).catch(() => null)
+      const targetFrameResult = client
+        ? await readDeepResearchTargetResult(client, attachedSessions).catch(() => null)
         : null;
-    const scopedToNewTurns = minTurnLiteral >= 0;
-    if (
-      frameResult?.completed &&
-      frameResult.text &&
-      (!scopedToNewTurns || val?.hasActiveScopedResearch)
-    ) {
-      logger(`Deep Research completed (${Math.round((Date.now() - start) / 1000)}s elapsed)`);
-      return {
-        text: frameResult.text,
-        html: frameResult.html,
-        meta: { turnId: null, messageId: null },
-      };
-    }
+      const pageFrameResult = Page
+        ? await readDeepResearchFrameResult(Runtime, Page).catch(() => null)
+        : null;
+      const frameResult = targetFrameResult || pageFrameResult;
+      const scopedToNewTurns = minTurnLiteral >= 0;
+      if (
+        frameResult?.completed &&
+        frameResult.text &&
+        (Boolean(targetFrameResult?.completed) || !scopedToNewTurns || val?.hasActiveScopedResearch)
+      ) {
+        logger(`Deep Research completed (${Math.round((Date.now() - start) / 1000)}s elapsed)`);
+        return {
+          text: frameResult.text,
+          html: frameResult.html,
+          meta: { turnId: null, messageId: null },
+        };
+      }
 
-    // Completion detected
-    if (val?.finished) {
-      logger(`Deep Research completed (${Math.round((Date.now() - start) / 1000)}s elapsed)`);
-      return await extractDeepResearchResult(Runtime, logger, minTurnIndex ?? undefined);
-    }
+      // Completion detected
+      if (val?.finished) {
+        logger(`Deep Research completed (${Math.round((Date.now() - start) / 1000)}s elapsed)`);
+        return await extractDeepResearchResult(Runtime, logger, minTurnIndex ?? undefined);
+      }
 
-    // Progress logging every 60 seconds
-    const now = Date.now();
-    if (now - lastLogTime >= 60_000) {
-      const elapsed = Math.round((now - start) / 1000);
-      const chars = Math.max(val?.textLength ?? 0, frameResult?.textLength ?? 0);
-      const phase =
-        frameResult?.inProgress || val?.hasIframe
-          ? "researching"
-          : val?.stopVisible
-            ? "generating"
-            : "waiting";
-      logger(`Deep Research ${phase}... ${elapsed}s elapsed, ~${chars} chars`);
-      lastLogTime = now;
-    }
+      // Progress logging every 60 seconds
+      const now = Date.now();
+      if (now - lastLogTime >= 60_000) {
+        const elapsed = Math.round((now - start) / 1000);
+        const chars = Math.max(val?.textLength ?? 0, frameResult?.textLength ?? 0);
+        const phase =
+          frameResult?.inProgress || val?.hasIframe
+            ? "researching"
+            : val?.stopVisible
+              ? "generating"
+              : "waiting";
+        logger(`Deep Research ${phase}... ${elapsed}s elapsed, ~${chars} chars`);
+        lastLogTime = now;
+      }
 
-    lastTextLength = Math.max(val?.textLength ?? 0, frameResult?.textLength ?? 0, lastTextLength);
-    await delay(DEEP_RESEARCH_POLL_INTERVAL_MS);
+      lastTextLength = Math.max(val?.textLength ?? 0, frameResult?.textLength ?? 0, lastTextLength);
+      await delay(DEEP_RESEARCH_POLL_INTERVAL_MS);
+    }
+  } finally {
+    if (client) {
+      await (client as any)
+        .send?.("Target.setAutoAttach", {
+          autoAttach: false,
+          waitForDebuggerOnStart: false,
+          flatten: true,
+        })
+        .catch(() => undefined);
+      (client as any).removeListener?.("Target.attachedToTarget", onAttached);
+      (client as any).removeListener?.("Target.targetInfoChanged", onInfoChanged);
+      (client as any).removeListener?.("Target.detachedFromTarget", onDetached);
+    }
   }
 
   // Timeout — throw with metadata for potential reattach
@@ -343,28 +414,39 @@ async function readDeepResearchFrameResult(
     return null;
   }
   const frameTree = (await pageWithFrames.getFrameTree())?.frameTree;
-  const frameId = findDeepResearchFrameId(frameTree);
-  if (!frameId) {
-    return null;
+  const frameIds = collectDeepResearchFrameIds(frameTree);
+  let best: DeepResearchFrameStatus | null = null;
+
+  for (const frameId of frameIds) {
+    const world = await pageWithFrames
+      .createIsolatedWorld({
+        frameId,
+        worldName: "oracle-deep-research",
+        grantUniveralAccess: true,
+      })
+      .catch(() => null);
+    if (typeof world?.executionContextId !== "number") {
+      continue;
+    }
+    const response = await Runtime.evaluate({
+      expression: buildDeepResearchFrameStatusExpression(),
+      contextId: world.executionContextId,
+      returnByValue: true,
+    }).catch(() => null);
+    const value = response?.result?.value as DeepResearchFrameStatus | undefined;
+    if (value?.completed) {
+      return value;
+    }
+    if ((value?.textLength ?? 0) > (best?.textLength ?? 0) || value?.inProgress) {
+      best = value ?? null;
+    }
   }
-  const world = await pageWithFrames.createIsolatedWorld({
-    frameId,
-    worldName: "oracle-deep-research",
-    grantUniveralAccess: true,
-  });
-  if (typeof world.executionContextId !== "number") {
-    return null;
-  }
-  const { result } = await Runtime.evaluate({
-    expression: buildDeepResearchFrameStatusExpression(),
-    contextId: world.executionContextId,
-    returnByValue: true,
-  });
-  return (result?.value as DeepResearchFrameStatus | undefined) ?? null;
+  return best;
 }
 
 async function readDeepResearchTargetResult(
   client: ChromeClient,
+  attachedSessions?: Map<string, { url: string; type: string; targetId: string }>,
 ): Promise<DeepResearchFrameStatus | null> {
   const rawClient = client as ChromeClient & {
     send?: (
@@ -377,17 +459,38 @@ async function readDeepResearchTargetResult(
     return null;
   }
 
+  if (attachedSessions) {
+    for (const [sessionId, info] of attachedSessions.entries()) {
+      if (isDeepResearchTarget(info.url, info.type)) {
+        const value = await readDeepResearchTargetSession(rawClient, sessionId);
+        if (value?.completed) {
+          return value;
+        }
+        if (value?.inProgress || value?.textLength) {
+          return value;
+        }
+      }
+    }
+    return null;
+  }
+
   const sessionIds = new Set<string>();
   const ownedSessionIds = new Set<string>();
+  const attachedTargetIds = new Set<string>();
+
   const onAttached = (params: unknown, sessionId?: string) => {
-    const targetInfo = (params as { targetInfo?: { url?: string; type?: string } } | undefined)
-      ?.targetInfo;
+    const targetInfo = (
+      params as { targetInfo?: { url?: string; type?: string; targetId?: string } } | undefined
+    )?.targetInfo;
     const eventSessionId = (params as { sessionId?: string } | undefined)?.sessionId ?? sessionId;
     const url = targetInfo?.url ?? "";
     const type = targetInfo?.type ?? "";
+    const targetId = targetInfo?.targetId;
     if (eventSessionId && isDeepResearchTarget(url, type)) {
       sessionIds.add(eventSessionId);
-      ownedSessionIds.add(eventSessionId);
+      if (targetId) {
+        attachedTargetIds.add(targetId);
+      }
     }
   };
 
@@ -416,12 +519,17 @@ async function readDeepResearchTargetResult(
       if (!target.targetId || !isDeepResearchTarget(target.url ?? "", target.type ?? "")) {
         continue;
       }
+      if (attachedTargetIds.has(target.targetId)) {
+        // Skip manual attach if already attached via auto-attach event to prevent CDP deadlock
+        continue;
+      }
       const attached = (await rawClient
         .send("Target.attachToTarget", { targetId: target.targetId, flatten: true })
         .catch(() => null)) as { sessionId?: string } | null;
       if (attached?.sessionId) {
         sessionIds.add(attached.sessionId);
         ownedSessionIds.add(attached.sessionId);
+        attachedTargetIds.add(target.targetId);
       }
     }
 
@@ -541,9 +649,8 @@ function isDeepResearchTarget(url: string, type: string): boolean {
   const lowerUrl = url.toLowerCase();
   const lowerType = type.toLowerCase();
   return (
-    lowerType === "iframe" ||
-    lowerUrl.includes("connector_openai_deep_research") ||
-    lowerUrl.includes("deep-research")
+    lowerType === "iframe" &&
+    (lowerUrl.includes("connector_openai_deep_research") || lowerUrl.includes("deep-research"))
   );
 }
 
@@ -630,7 +737,9 @@ function buildDeepResearchFrameStatusExpression(): string {
       return reportLines.join('\\n').trim();
     };
     const reportText = normalizeReport(rawText);
-    const completed = /research completed|badanie ukończone/i.test(rawText) &&
+    const hasCompletionMarker = String(rawText || '').split(/\\n+/).some((line) =>
+      isCompletionLine(line.trim()));
+    const completed = hasCompletionMarker &&
       reportText.length >= 40 &&
       !isPlaceholder(reportText);
     const inProgress = /researching|badanie|searching|searches|wyszukiwa|citation|cytat|source|źród|reading|completed|ukończone/i.test(rawText);
@@ -708,9 +817,9 @@ function buildDeepResearchStatusExpression(): string {
     });
     const turns = document.querySelectorAll('[data-message-author-role="assistant"]');
     const lastTurn = turns[turns.length - 1];
-    const finished = Boolean(lastTurn?.querySelector?.(${finishedSelector}));
     const text = (lastTurn?.textContent || '').trim();
     const normalized = text.toLowerCase().replace(/\\s+/g, ' ').trim();
+    const finished = (Boolean(lastTurn?.querySelector?.(${finishedSelector})) || normalized.includes('research completed') || normalized.includes('badanie ukończone'));
     const placeholderOnly = /^(called tool|used tool|użyto narzędzia|narzędzie wywołane)$/.test(normalized);
     const textLength = text.length;
     return {
@@ -755,7 +864,7 @@ function buildDeepResearchCompletionPollExpression(minTurnIndex: number): string
       normalized === 'used tool' ||
       normalized === 'użyto narzędzia' ||
       normalized === 'narzędzie wywołane';
-    const finished = Boolean(lastTurn?.querySelector(${finishedSelector})) &&
+    const finished = (Boolean(lastTurn?.querySelector(${finishedSelector})) || normalized.includes('research completed') || normalized.includes('badanie ukończone')) &&
       textLength >= 40 &&
       !isToolStub;
     const hasIframe = Array.from(document.querySelectorAll('iframe')).some(f => {
