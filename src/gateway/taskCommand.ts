@@ -33,6 +33,7 @@ export function buildTaskCommand(
     const configuredCommand = options.tenXChatCommand?.trim();
     const command = configuredCommand || (process.platform === "win32" ? "npx.cmd" : "npx");
     const commandArgs = configuredCommand ? [] : ["--yes", "10x-chat@latest"];
+    const browserArgs = options.browserMode === "visible" ? ["--headed"] : [];
     return {
       command,
       args: [
@@ -45,7 +46,8 @@ export function buildTaskCommand(
         "--prompt",
         normalizedTask.prompt,
         "--timeout",
-        "3600000",
+        "1800000",
+        ...browserArgs,
         "--save-dir",
         outputDir,
       ],
@@ -67,7 +69,7 @@ export function buildTaskCommand(
     "--write-output",
     outputPath,
     "--browser-timeout",
-    normalizedTask.feature === "research" ? "1h" : "20m",
+    normalizedTask.feature === "research" ? "30m" : "20m",
   ];
   const artifactPaths: string[] = [];
 
@@ -81,6 +83,9 @@ export function buildTaskCommand(
   }
   if (normalizedTask.feature === "research") {
     args.push("--browser-research", "deep");
+  }
+  if (normalizedTask.provider === "chatgpt") {
+    args.push("--browser-model-strategy", "current");
   }
   if (normalizedTask.feature === "image") {
     const imagePath = path.join(options.jobDir, "generated-image.jpg");

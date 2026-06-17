@@ -20,6 +20,8 @@ describe("buildTaskCommand", () => {
     expect(command.args).toContain("--browser-research");
     expect(command.args).toContain("deep");
     expect(command.args).toContain("gpt-5.5");
+    expect(command.args).toContain("--browser-model-strategy");
+    expect(command.args).toContain("current");
   });
 
   it("maps stable semantic tiers to the current provider models", () => {
@@ -92,6 +94,45 @@ describe("buildTaskCommand", () => {
     expect(command.args.slice(0, 2)).toEqual(["research", "--provider"]);
     expect(command.args).toContain("gemini");
     expect(command.args).toContain("Pro");
+    expect(command.args).toContain("1800000");
+  });
+
+  it("runs Gemini deep research headed when the gateway browser mode is visible", () => {
+    const command = buildTaskCommand(
+      {
+        provider: "gemini",
+        feature: "research",
+        model: "thinking",
+        prompt: "Research browser automation APIs.",
+      },
+      {
+        oracleCliPath: "/opt/oracle/dist/bin/oracle-cli.js",
+        jobDir: "/tmp/job-2-visible",
+        tenXChatCommand: "10x-chat",
+        browserMode: "visible",
+      },
+    );
+
+    expect(command.args).toContain("--headed");
+  });
+
+  it("caps ChatGPT deep research at 30 minutes", () => {
+    const command = buildTaskCommand(
+      {
+        provider: "chatgpt",
+        feature: "research",
+        model: "thinking",
+        prompt: "Research browser automation APIs.",
+      },
+      {
+        oracleCliPath: "/opt/oracle/dist/bin/oracle-cli.js",
+        jobDir: "/tmp/job-chatgpt-research-timeout",
+      },
+    );
+
+    expect(command.args).toContain("--browser-timeout");
+    expect(command.args).toContain("30m");
+    expect(command.args).not.toContain("1h");
   });
 
   it("uses npx 10x-chat when no installed adapter path is configured", () => {
